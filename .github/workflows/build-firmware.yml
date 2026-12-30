@@ -1,5 +1,5 @@
-# V6 diff from V5: removed Quark/Baidu netdisk upload jobs; upgraded
-# checkout@v5, cache@v5, upload-artifact@v6, download-artifact@v7 (Node 24 runtime).
+# V7 diff from V6: export package manifest (packages-<profile>-<variant>.txt)
+# and attach both lists to the GitHub Release with plugin/LuCI notes.
 name: Build ZWRT Firmware
 
 on:
@@ -239,6 +239,15 @@ jobs:
           done < <(find "$OUT_DIR" -maxdepth 1 -type f -name '*-sysupgrade.bin' -print0)
           test -n "$(ls -A release_files)"
           ls -lh release_files
+          # Export installed package manifest for release notes / attachments
+          MANIFEST=$(find "$OUT_DIR" -maxdepth 1 -type f -name '*.manifest' | sort | head -n 1)
+          if [ -z "$MANIFEST" ]; then
+            echo "ERROR: no *.manifest found under $OUT_DIR" >&2
+            ls -la "$OUT_DIR" >&2 || true
+            exit 1
+          fi
+          sort -u "$MANIFEST" > "release_files/packages-${PROFILE}-${VARIANT_ID}.txt"
+          wc -l "release_files/packages-${PROFILE}-${VARIANT_ID}.txt"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
           echo "gitver=${GITVER}" >> "$GITHUB_OUTPUT"
 
@@ -271,6 +280,17 @@ jobs:
         run: |
           ls -lh release_files
           TAG="zwrt-${PROFILE}-${BRANCH}-${GITVER}-run${{ github.run_number }}"
+          PLUG_LIST="release_files/packages-${PROFILE}-plugins.txt"
+          PURE_LIST="release_files/packages-${PROFILE}-pure.txt"
+          test -f "$PLUG_LIST" || { echo "ERROR: missing $PLUG_LIST" >&2; ls -lh release_files >&2; exit 1; }
+          test -f "$PURE_LIST" || { echo "ERROR: missing $PURE_LIST" >&2; ls -lh release_files >&2; exit 1; }
+          pkg_names() { awk '{print $1}' "$1" | sort -u; }
+          PLUGIN_NAMES=$(comm -23 <(pkg_names "$PLUG_LIST") <(pkg_names "$PURE_LIST") \
+            | grep -E '^(dae|fwupdate|mcfast|zte-iptv-|luci-app-|luci-theme-)' \
+            | paste -sd ',' - | sed 's/,/、/g')
+          LUCI_NAMES=$(pkg_names "$PLUG_LIST" | grep -E '^luci-(app|theme)-' | paste -sd ',' - | sed 's/,/、/g')
+          PLUG_COUNT=$(wc -l < "$PLUG_LIST")
+          PURE_COUNT=$(wc -l < "$PURE_LIST")
           ASSETS=()
           for f in release_files/*.bin; do
             [ -f "$f" ] || continue
@@ -279,7 +299,16 @@ jobs:
             label="${label//-plugins-/-插件版-}"
             ASSETS+=("${f}#${label}")
           done
-          gh release create "$TAG" "${ASSETS[@]}" -R "${{ github.repository }}" --target "${{ github.ref_name }}" \
-            --title "ZWRT ${PROFILE} (${BRANCH} @ ${GITVER})" \
-            --notes "Automated GitHub Actions build from upstream \`fxfall/ZWRT\` \`${BRANCH}\` (\`${GITVER}\`, commit \`${COMMIT}\`) for device profile \`${PROFILE}\` (includes 纯净版 and 插件版)."
+          NOTES_FILE=release_notes.md
+          cat > "$NOTES_FILE" <<EOF
+          Automated GitHub Actions build from upstream \`fxfall/ZWRT\` \`${BRANCH}\` (\`${GITVER}\`, commit \`${COMMIT}\`) for device profile \`${PROFILE}\` (includes 纯净版 and 插件版).
 
+          编入的插件
+          插件清单：${PLUGIN_NAMES}
+          LuCI 界面：${LUCI_NAMES}
+          完整包清单：附件 packages-${PROFILE}-plugins.txt（${PLUG_COUNT} 项，含机型默认包）
+          纯净版完整包清单：附件 packages-${PROFILE}-pure.txt（${PURE_COUNT} 项，含机型默认包）
+          EOF
+          gh release create "$TAG" "${ASSETS[@]}" "$PLUG_LIST" "$PURE_LIST" -R "${{ github.repository }}" --target "${{ github.ref_name }}" \
+            --title "ZWRT ${PROFILE} (${BRANCH} @ ${GITVER})" \
+            --notes-file "$NOTES_FILE"
