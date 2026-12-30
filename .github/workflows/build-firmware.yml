@@ -1,8 +1,7 @@
-# V8 diff from V7: plugins variant includes the app set found on 172.26.126.254
-# (bandix, easytier, frpc, passwall2, homeproxy, diskman, filetransfer, argon,
-# arpbind, nlbwmon, ttyd, strongswan/swanctl, zabbix-agentd, ...) via pinned
-# third-party feeds, and uses the V5 overlay patch (resizes rootfs_data when the
-# larger rootfs no longer fits next to the preserved overlay).
+# V9 diff from V8: skip recompiling the pure variant when nothing that affects it
+# changed (upstream commit, overlay patch, target profile / pure config). In that
+# case the pure firmware + manifest are carried over from the previous Release.
+# The plugins variant always rebuilds.
 name: Build ZWRT Firmware
 
 on:
@@ -97,8 +96,8 @@ jobs:
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
       CCACHE_MAXSIZE: 2.5G
     outputs:
-      commit: ${{ steps.output.outputs.commit }}
-      gitver: ${{ steps.output.outputs.gitver }}
+      commit: ${{ steps.plan.outputs.commit }}
+      gitver: ${{ steps.plan.outputs.gitver }}
 
     steps:
       - name: Maximize runner disk space
@@ -154,7 +153,47 @@ jobs:
           git apply --verbose /tmp/zwrt-overlay-keep-core-V5.patch
           chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
 
+      - name: Plan variant rebuild (pure fingerprint)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
+          VARIANT: ${{ matrix.id }}
+        run: |
+          GITVER=$(./scripts/getver.sh)
+          COMMIT=$(git rev-parse --short HEAD)
+          echo "gitver=${GITVER}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "need_build=true" >> "$GITHUB_OUTPUT"
+          if [ "$VARIANT" != "pure" ]; then
+            echo "plugins variant always builds"
+            exit 0
+          fi
+          # Pure variant inputs: upstream commit, overlay patch, target profile and
+          # the pure .config (bump PURE_CFG_REV whenever that .config changes).
+          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V5.patch | awk '{print $1}')
+          FP=$(printf 'PURE_CFG_REV=1\nupstream=%s\npatch=%s\nprofile=%s\nconfig=CONFIG_TARGET_zte=y,CONFIG_TARGET_zte_zx279133=y,DEVICE_%s=y,CONFIG_DEVEL=y,CONFIG_CCACHE=y\n' \
+            "${{ needs.check.outputs.upstream_sha }}" "$PATCH_SHA" "$PROFILE" "$PROFILE" | sha256sum | awk '{print $1}')
+          echo "pure_fp=$FP" >> "$GITHUB_OUTPUT"
+          echo "Pure fingerprint: $FP"
+          PREV=$(gh release list -R "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [ -n "$PREV" ]; then
+            TMPD=$(mktemp -d)
+            if gh release download "$PREV" -R "${{ github.repository }}" -p 'pure-fingerprint.txt' -D "$TMPD" 2>/dev/null; then
+              OLD=$(head -n1 "$TMPD/pure-fingerprint.txt" | awk '{print $1}')
+              echo "Previous release $PREV pure fingerprint: $OLD"
+              if [ "$OLD" = "$FP" ]; then
+                echo "Pure inputs unchanged; skipping pure build and reusing $PREV assets"
+                echo "need_build=false" >> "$GITHUB_OUTPUT"
+                echo "src_tag=${PREV}" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              echo "Previous release $PREV has no pure-fingerprint.txt; pure will be rebuilt"
+            fi
+          fi
+
       - name: Add third-party feeds & packages (pinned)
+        if: matrix.id == 'plugins'
         run: |
           cat >> feeds.conf.default <<'EOF'
           src-git easytier https://github.com/EasyTier/luci-app-easytier.git^bbe6b84f7270813c49ab9a8d0a6d69cfd86a8f74
@@ -166,6 +205,7 @@ jobs:
           rm -rf package/luci-app-filetransfer/.git
 
       - name: Restore ccache & dl cache
+        if: steps.plan.outputs.need_build == 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -177,12 +217,14 @@ jobs:
             zwrt-v2-ccache-
 
       - name: Update & install feeds
+        if: steps.plan.outputs.need_build == 'true'
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds uninstall luci-app-lxc || true
 
       - name: Configure target profile (${{ matrix.label }})
+        if: steps.plan.outputs.need_build == 'true'
         env:
           DEVICE_PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
           WITH_PLUGINS: ${{ matrix.with_plugins }}
@@ -300,11 +342,13 @@ jobs:
           grep -E '^(CONFIG_TARGET_zte|CONFIG_CCACHE|CONFIG_BPF_TOOLCHAIN|CONFIG_USE_LLVM|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(kmod-zte|zte-|luci-app-zte-iptv|zte-iptv-|luci-app-prism|luci-app-flowproxy|dae|mcfast|luci-app-fwupdate|fwupdate|luci-app-lxc|luci-theme-aerowrt|luci-theme-argon|bandix|luci-app-bandix|easytier|luci-app-easytier|frpc|luci-app-frpc|strongswan|luci-app-strongswan-swanctl|swanmon|luci-app-passwall2|xray-core|sing-box|luci-app-homeproxy|luci-app-diskman|luci-app-filetransfer|luci-app-arpbind|nlbwmon|luci-app-nlbwmon|ttyd|luci-app-ttyd|zabbix-agentd|geoview|v2ray-geo|tcping|lyaml|unzip|wget-ssl))' .config || true
 
       - name: Download package sources
+        if: steps.plan.outputs.need_build == 'true'
         run: |
           make download -j8 || make download -j1 V=s
           find dl -maxdepth 1 -type f -size -1024c -delete
 
       - name: Compile firmware (${{ matrix.label }})
+        if: steps.plan.outputs.need_build == 'true'
         run: |
           CCACHE_DIR="$PWD/.ccache" ccache -z || true
           echo "Building ${{ matrix.label }} with $(nproc) CPU cores..."
@@ -317,9 +361,11 @@ jobs:
 
       - name: Collect sysupgrade firmware only
         id: output
+        if: steps.plan.outputs.need_build == 'true'
         env:
           PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
           VARIANT_ID: ${{ matrix.id }}
+          PURE_FP: ${{ steps.plan.outputs.pure_fp }}
         run: |
           OUT_DIR="bin/targets/zte/zx279133"
           test -d "$OUT_DIR"
@@ -341,13 +387,38 @@ jobs:
           fi
           sort -u "$MANIFEST" > "release_files/packages-${PROFILE}-${VARIANT_ID}.txt"
           wc -l "release_files/packages-${PROFILE}-${VARIANT_ID}.txt"
+          if [ "${VARIANT_ID}" = "pure" ] && [ -n "${PURE_FP}" ]; then
+            printf '%s  upstream=%s  gitver=%s\n' "$PURE_FP" "${{ needs.check.outputs.upstream_sha }}" "$GITVER" > release_files/pure-fingerprint.txt
+            cat release_files/pure-fingerprint.txt
+          fi
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
           echo "gitver=${GITVER}" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse previous pure firmware (fingerprint unchanged)
+        if: matrix.id == 'pure' && steps.plan.outputs.need_build == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
+          SRC_TAG: ${{ steps.plan.outputs.src_tag }}
+          GITVER: ${{ steps.plan.outputs.gitver }}
+        run: |
+          SHORT_PROFILE="${PROFILE#zte_}"
+          BIN_NAME="zwrt-${SHORT_PROFILE}-pure-${GITVER}.bin"
+          rm -rf release_files && mkdir -p release_files
+          gh release download "$SRC_TAG" -R "${{ github.repository }}" \
+            -p "$BIN_NAME" \
+            -p "packages-${PROFILE}-pure.txt" \
+            -p "pure-fingerprint.txt" \
+            -D release_files
+          test -s "release_files/$BIN_NAME" || { echo "ERROR: reused pure firmware missing: $BIN_NAME" >&2; ls -lh release_files >&2; exit 1; }
+          test -s "release_files/packages-${PROFILE}-pure.txt" || { echo "ERROR: reused pure manifest missing" >&2; exit 1; }
+          echo "Reused pure firmware from $SRC_TAG:"
+          ls -lh release_files
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v6
         with:
-          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ matrix.id }}-${{ steps.output.outputs.gitver }}
+          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ matrix.id }}-${{ steps.plan.outputs.gitver }}
           path: release_files/**
           retention-days: 30
 
@@ -402,6 +473,8 @@ jobs:
           完整包清单：附件 packages-${PROFILE}-plugins.txt（${PLUG_COUNT} 项，含机型默认包）
           纯净版完整包清单：附件 packages-${PROFILE}-pure.txt（${PURE_COUNT} 项，含机型默认包）
           EOF
-          gh release create "$TAG" "${ASSETS[@]}" "$PLUG_LIST" "$PURE_LIST" -R "${{ github.repository }}" --target "${{ github.ref_name }}" \
+          EXTRA_ASSETS=()
+          if [ -f release_files/pure-fingerprint.txt ]; then EXTRA_ASSETS+=(release_files/pure-fingerprint.txt); fi
+          gh release create "$TAG" "${ASSETS[@]}" "$PLUG_LIST" "$PURE_LIST" "${EXTRA_ASSETS[@]}" -R "${{ github.repository }}" --target "${{ github.ref_name }}" \
             --title "ZWRT ${PROFILE} (${BRANCH} @ ${GITVER})" \
             --notes-file "$NOTES_FILE"
