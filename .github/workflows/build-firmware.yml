@@ -1,7 +1,11 @@
-# V9 diff from V8: skip recompiling the pure variant when nothing that affects it
-# changed (upstream commit, overlay patch, target profile / pure config). In that
-# case the pure firmware + manifest are carried over from the previous Release.
-# The plugins variant always rebuilds.
+# V10 diff from V9:
+#   - Enable strongswan-mod-stroke in the plugins variant. The 6.0.7 strongswan
+#     recipe installs strongswan-ipsec's /etc/ipsec.conf (and /usr/sbin/ipsec)
+#     from the "starter" component, which is only built with --enable-stroke;
+#     without it the strongswan-ipsec package fails to build.
+#   - Use actions/cache/restore + actions/cache/save so ccache/dl are saved even
+#     when the compile step fails (previously the post-job save was skipped on
+#     failure, losing ~90 minutes of build work).
 name: Build ZWRT Firmware
 
 on:
@@ -205,8 +209,9 @@ jobs:
           rm -rf package/luci-app-filetransfer/.git
 
       - name: Restore ccache & dl cache
+        id: cache
         if: steps.plan.outputs.need_build == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             .ccache
@@ -270,7 +275,9 @@ jobs:
           CONFIG_PACKAGE_unzip=y
           CONFIG_PACKAGE_wget-ssl=y
           CONFIG_PACKAGE_ucode-mod-digest=y
+          CONFIG_PACKAGE_ucode-mod-fs=y
           CONFIG_PACKAGE_ucode-mod-lua=y
+          CONFIG_PACKAGE_ucode-mod-math=y
           CONFIG_PACKAGE_luci-app-passwall2=y
           # CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_All is not set
           CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_Xray=y
@@ -328,6 +335,9 @@ jobs:
           CONFIG_PACKAGE_strongswan-mod-sha2=y
           CONFIG_PACKAGE_strongswan-mod-socket-default=y
           CONFIG_PACKAGE_strongswan-mod-sshkey=y
+          # 6.0.7's strongswan-ipsec installs /etc/ipsec.conf + /usr/sbin/ipsec
+          # from the "starter" component; it is only built with --enable-stroke.
+          CONFIG_PACKAGE_strongswan-mod-stroke=y
           CONFIG_PACKAGE_strongswan-mod-vici=y
           CONFIG_PACKAGE_strongswan-mod-x509=y
           CONFIG_PACKAGE_strongswan-mod-xauth-generic=y
@@ -358,6 +368,16 @@ jobs:
           fi
           echo "===== ccache 命中率统计 (${{ matrix.label }}) ====="
           CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: Save ccache & dl cache (also on failure)
+        if: always() && steps.plan.outputs.need_build == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            .ccache
+            dl
+          key: zwrt-v2-ccache-${{ matrix.id }}-${{ github.run_id }}
 
       - name: Collect sysupgrade firmware only
         id: output
