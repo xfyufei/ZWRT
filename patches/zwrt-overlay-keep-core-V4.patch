@@ -1,0 +1,274 @@
+diff --git a/package/base-files/files/etc/init.d/zz-overlay-keep b/package/base-files/files/etc/init.d/zz-overlay-keep
+new file mode 100755
+index 0000000..4125911
+--- /dev/null
++++ b/package/base-files/files/etc/init.d/zz-overlay-keep
+@@ -0,0 +1,98 @@
++#!/bin/sh /etc/rc.common
++# Post-upgrade repair for configuration-preserving (overlay-keeping) upgrades.
++# Adapted from iStoreOS's /etc/init.d/isos_upgrade for ZWRT / apk.
++# Runs once after an upgrade performed with UPGRADE_BACKUP (i.e. "keep settings").
++
++START=14
++
++LOG_FILE=/tmp/overlay-keep.log
++
++say() {
++	echo "$*" >> "$LOG_FILE"
++	logger -t overlay-keep "$*" 2>/dev/null || true
++}
++
++# Drop world entries whose package metadata is no longer present in overlay
++# and merge in the base packages of the newly flashed rootfs.
++rebuild_apk_world() {
++	local tmp line pkgname
++	[ -f /etc/apk/world ] || return 0
++	[ -d /lib/apk/packages ] || return 0
++
++	tmp=/tmp/zwrt_apk_world.$$
++	{
++		grep -vE '^(base-files|libc|kernel)([@<>=~].*)?$' /etc/apk/world 2>/dev/null
++		echo
++		cat /rom/etc/apk/world 2>/dev/null
++	} | grep . | sort -u | while read -r line; do
++		case "$line" in
++			'!'*) echo "$line"; continue ;;
++		esac
++		pkgname=${line%%[@=<>~]*}
++		[ -f "/lib/apk/packages/$pkgname.list" ] && echo "$line"
++	done > "$tmp"
++
++	if [ -s "$tmp" ]; then
++		cat "$tmp" > /etc/apk/world
++		say "rebuilt /etc/apk/world: $(wc -l < "$tmp") packages"
++	fi
++	rm -f "$tmp"
++}
++
++# If the running kernel changed, stale kmod packages carried over from the
++# previous overlay are incompatible. Remove them from world and report them.
++check_kmod_compat() {
++	local kver cur kmods
++	[ -f /rom/lib/apk/db/installed ] || return 0
++	cur="$(uname -r)"
++	kver="$(awk '/^P:kernel$/{p=1;next} p&&/^V:/{sub(/^V:/,"");print;exit}' /rom/lib/apk/db/installed)"
++	[ -n "$kver" ] || return 0
++	[ "$kver" = "$cur" ] && return 0
++
++	kmods="$(awk -v k="$kver" '
++		/^P:/ { pkg=substr($0,3) }
++		/^D:/ { l = substr($0,3)
++			if (pkg ~ /^kmod-/ && index(l, "kernel=" k) > 0) {
++				split(l, a, " "); for (i in a) if (a[i] == "kernel=" k) print pkg
++			} }
++	' /rom/lib/apk/db/installed | sort -u)"
++	[ -n "$kmods" ] || return 0
++
++	say "kernel changed ($kver -> $cur); dropping incompatible kmods from world: $(echo "$kmods" | tr '\n' ' ')"
++	awk -v kmods="$kmods" '
++		BEGIN { n = split(kmods, a, " "); for (i = 1; i <= n; i++) drop[a[i]] = 1 }
++		{ p = $0; sub(/[@<>=~].*/, "", p); if (!(p in drop)) print }
++	' /etc/apk/world > /tmp/zwrt_world.$$
++	if [ -s /tmp/zwrt_world.$$ ]; then
++		cat /tmp/zwrt_world.$$ > /etc/apk/world
++	fi
++	rm -f /tmp/zwrt_world.$$
++}
++
++# LuCI themes installed in the old overlay may not exist in the new rootfs.
++clean_themes() {
++	uci show luci.themes 2>/dev/null | tail -n +2 | sed "s/^luci.themes.//g; s/'//g" | while read -r line; do
++		name=${line%%=*}
++		path=${line#*=}
++		[ -n "$path" ] && [ -d "/www$path" ] || uci delete "luci.themes.$name" >/dev/null 2>&1
++	done
++	uci commit luci >/dev/null 2>&1 || true
++}
++
++boot() {
++	[ -f /etc/uci-defaults/.upgrading ] || return 0
++	rm -f /etc/uci-defaults/.upgrading
++
++	: > "$LOG_FILE"
++	say "overlay-preserving upgrade post-process started"
++
++	if [ -f /etc/apk/world ]; then
++		check_kmod_compat
++		rebuild_apk_world
++	fi
++	if [ -f /etc/config/luci ]; then
++		clean_themes
++	fi
++
++	say "overlay-preserving upgrade post-process finished"
++}
+diff --git a/package/base-files/files/lib/upgrade/nand.sh b/package/base-files/files/lib/upgrade/nand.sh
+index 4bf9fc9..04d34a6 100644
+--- a/package/base-files/files/lib/upgrade/nand.sh
++++ b/package/base-files/files/lib/upgrade/nand.sh
+@@ -95,6 +95,9 @@ nand_restore_config() {
+ 		return 1
+ 	fi
+ 	if mv "$1" "/tmp/new_root/$BACKUP_FILE"; then
++		# Mark the next boot for zz-overlay-keep post-upgrade repair
++		mkdir -p /tmp/new_root/etc/uci-defaults
++		touch /tmp/new_root/etc/uci-defaults/.upgrading
+ 		if umount /tmp/new_root; then
+ 			echo "configuration saved"
+ 			rmdir /tmp/new_root
+@@ -215,7 +218,14 @@ nand_upgrade_prepare_ubi() {
+ 	# kill volumes
+ 	[ "$kern_ubivol" ] && ubirmvol /dev/$kern_ubidev -N "$CI_KERNPART" || :
+ 	[ "$root_ubivol" ] && ubirmvol /dev/$root_ubidev -N "$CI_ROOTPART" || :
+-	[ "$data_ubivol" ] && ubirmvol /dev/$data_ubidev -N rootfs_data || :
++	# iStoreOS-style overlay preservation: keep rootfs_data when configuration
++	# is kept and stage2 enabled ZWRT_KEEP_OVERLAY=1 (25.12+ apk overlay).
++	# Factory-style upgrades (-n, no backup) still wipe rootfs_data.
++	if [ -z "$UPGRADE_BACKUP" ] || [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ]; then
++		[ "$data_ubivol" ] && ubirmvol /dev/$data_ubidev -N rootfs_data || :
++	elif [ -n "$data_ubivol" ]; then
++		v "Keeping rootfs_data overlay (configuration-preserving upgrade)"
++	fi
+ 
+ 	# create provisioning vol
+ 	if [ "${UPGRADE_OPT_ADD_PROVISIONING:-0}" -gt 0 ]; then
+@@ -249,8 +259,10 @@ nand_upgrade_prepare_ubi() {
+ 		fi
+ 	fi
+ 
+-	# create rootfs_data vol for non-ubifs rootfs
+-	if [ "$rootfs_type" != "ubifs" ]; then
++	# create rootfs_data vol for non-ubifs rootfs (skip if preserved above)
++	if [ "$rootfs_type" != "ubifs" ] && \
++	   { [ -z "$UPGRADE_BACKUP" ] || [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ] || \
++	     [ -z "$(nand_find_volume $data_ubidev rootfs_data)" ]; }; then
+ 		local rootfs_data_size_param="-m"
+ 		if [ -n "$rootfs_data_max" ]; then
+ 			rootfs_data_size_param="-s $rootfs_data_max"
+diff --git a/package/base-files/files/lib/upgrade/stage2 b/package/base-files/files/lib/upgrade/stage2
+index 5ce0b35..31a5ca2 100755
+--- a/package/base-files/files/lib/upgrade/stage2
++++ b/package/base-files/files/lib/upgrade/stage2
+@@ -162,6 +162,25 @@ sleep 6
+ 
+ echo 3 > /proc/sys/vm/drop_caches
+ 
++# iStoreOS-style overlay preservation: supivot() has moved /overlay into the
++# ramdisk root. Keep it mounted when UPGRADE_BACKUP is present (config-preserving
++# upgrade) so rootfs_data with user-installed apk packages survives the flash.
++#
++# Scope: ZWRT 25.12+ only (apk-based overlay). Older opkg overlays (24.10 and
++# earlier) are out of scope and are reset to avoid corrupting the package DB.
++# Factory-style upgrades (-n, no backup) also unmount /overlay so it is recreated.
++ZWRT_KEEP_OVERLAY=0
++if [ -n "$UPGRADE_BACKUP" ] && [ -f /overlay/etc/apk/world ]; then
++	ZWRT_KEEP_OVERLAY=1
++fi
++export ZWRT_KEEP_OVERLAY
++if [ "$ZWRT_KEEP_OVERLAY" -ne 1 ]; then
++	grep /overlay /proc/mounts >/dev/null && {
++		/bin/mount -o noatime,remount,ro /overlay
++		/usr/bin/umount -R -d -l /overlay 2>/dev/null || /bin/umount -l /overlay
++	}
++fi
++
+ if [ -n "$IMAGE" ] && type 'platform_pre_upgrade' >/dev/null 2>/dev/null; then
+ 	platform_pre_upgrade "$IMAGE"
+ fi
+diff --git a/target/linux/zte/base-files/lib/upgrade/platform.sh b/target/linux/zte/base-files/lib/upgrade/platform.sh
+index 3fe2688..58fa377 100644
+--- a/target/linux/zte/base-files/lib/upgrade/platform.sh
++++ b/target/linux/zte/base-files/lib/upgrade/platform.sh
+@@ -642,7 +642,9 @@ zte_ubi_reset_overlay() {
+ 	case "$avail" in
+ 		''|*[!0-9]*) avail=0 ;;
+ 	esac
+-	if [ "$avail" -gt 0 ]; then
++	# Expanding rootfs_data deletes and recreates the volume, which would wipe
++	# installed packages. Skip expansion when preserving a 25.12+ apk overlay.
++	if [ "$avail" -gt 0 ] && [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ]; then
+ 		v "Expanding rootfs_data on $ubidev (+${avail} free LEBs)..."
+ 		ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1 || true
+ 		if ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1; then
+@@ -656,6 +658,13 @@ zte_ubi_reset_overlay() {
+ 
+ 	mkdir -p "$mnt"
+ 	if ! mount -t ubifs "/dev/$ubivol" "$mnt" 2>/dev/null; then
++		# Only recreate rootfs_data on mount failure for factory upgrades;
++		# recreating it would destroy preserved packages.
++		if [ "${ZWRT_KEEP_OVERLAY:-1}" -eq 1 ]; then
++			v "cannot mount $ubivol; the overlay is left in place"
++			rmdir "$mnt" 2>/dev/null || true
++			return 0
++		fi
+ 		ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1 || true
+ 		if ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1; then
+ 			ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
+@@ -667,9 +676,17 @@ zte_ubi_reset_overlay() {
+ 		fi
+ 	fi
+ 
+-	rm -rf "$mnt"/* "$mnt"/.[!.]* "$mnt"/..?* 2>/dev/null || true
++	# Keep installed packages in overlay only for 25.12+ apk overlay with
++	# configuration preserved (ZWRT_KEEP_OVERLAY=1 set by stage2)
++	if [ -z "$UPGRADE_BACKUP" ] || [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ]; then
++		rm -rf "$mnt"/* "$mnt"/.[!.]* "$mnt"/..?* 2>/dev/null || true
++	fi
+ 	[ -n "$UPGRADE_BACKUP" ] && [ -f "$UPGRADE_BACKUP" ] &&
+ 		cp "$UPGRADE_BACKUP" "$mnt/${BACKUP_FILE:-sysupgrade.tgz}"
++	if [ -n "$UPGRADE_BACKUP" ] && [ "${ZWRT_KEEP_OVERLAY:-1}" -eq 1 ]; then
++		mkdir -p "$mnt/etc/uci-defaults"
++		touch "$mnt/etc/uci-defaults/.upgrading"
++	fi
+ 
+ 	sync
+ 	umount "$mnt"
+@@ -756,9 +773,16 @@ zte_shared_ubi_prepare_overlay() {
+ 		return 0
+ 	fi
+ 
+-	rm -rf "$mnt"/* "$mnt"/.[!.]* "$mnt"/..?* 2>/dev/null || true
++	# Keep installed packages in overlay when configuration is preserved
++	if [ -z "$UPGRADE_BACKUP" ] || [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ]; then
++		rm -rf "$mnt"/* "$mnt"/.[!.]* "$mnt"/..?* 2>/dev/null || true
++	fi
+ 	[ -n "$UPGRADE_BACKUP" ] && [ -f "$UPGRADE_BACKUP" ] &&
+ 		cp "$UPGRADE_BACKUP" "$mnt/${BACKUP_FILE:-sysupgrade.tgz}"
++	if [ -n "$UPGRADE_BACKUP" ] && [ "${ZWRT_KEEP_OVERLAY:-1}" -eq 1 ]; then
++		mkdir -p "$mnt/etc/uci-defaults"
++		touch "$mnt/etc/uci-defaults/.upgrading"
++	fi
+ 
+ 	sync
+ 	umount "$mnt"
+@@ -1084,10 +1108,18 @@ zte_plugin_reset_overlay() {
+ 		return 0
+ 	}
+ 
+-	rm -rf "$mnt/.owrt"
+-	mkdir "$mnt/.owrt"
++	if [ -z "$UPGRADE_BACKUP" ] || [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ]; then
++		rm -rf "$mnt/.owrt"
++		mkdir "$mnt/.owrt"
++	else
++		mkdir -p "$mnt/.owrt"
++	fi
+ 	[ -n "$UPGRADE_BACKUP" ] && [ -f "$UPGRADE_BACKUP" ] &&
+ 		cp "$UPGRADE_BACKUP" "$mnt/.owrt/${BACKUP_FILE:-sysupgrade.tgz}"
++	if [ -n "$UPGRADE_BACKUP" ] && [ "${ZWRT_KEEP_OVERLAY:-1}" -eq 1 ]; then
++		mkdir -p "$mnt/.owrt/etc/uci-defaults"
++		touch "$mnt/.owrt/etc/uci-defaults/.upgrading"
++	fi
+ 
+ 	sync
+ 	umount "$mnt"
+@@ -1417,7 +1449,8 @@ zte_g100_do_upgrade() {
+ 	# recreates an empty rootfs_data).
+ 	ubidev="$(nand_find_ubi "$CI_UBIPART")"
+ 	ZTE_G100_UBIDEV="${ubidev:-ubi0}"
+-	if [ -n "$ubidev" ] && [ -n "$(nand_find_volume "$ubidev" rootfs_data)" ]; then
++	if [ "${ZWRT_KEEP_OVERLAY:-1}" -ne 1 ] && \
++	   [ -n "$ubidev" ] && [ -n "$(nand_find_volume "$ubidev" rootfs_data)" ]; then
+ 		try=1
+ 		until ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1; do
+ 			if [ "$try" -ge 3 ]; then
