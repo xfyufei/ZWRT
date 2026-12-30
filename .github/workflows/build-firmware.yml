@@ -119,6 +119,10 @@ jobs:
             python3-ply python3-pyelftools python3-setuptools re2c rsync scons \
             squashfs-tools swig texinfo unzip wget xmlto xxd xz-utils zlib1g-dev zstd
 
+      - name: Stage overlay-preservation patch
+        run: |
+          cp patches/zwrt-overlay-keep-core-V4.patch /tmp/zwrt-overlay-keep-core-V4.patch
+
       - name: Clone upstream ZWRT source (full history)
         env:
           BRANCH: ${{ inputs.branch || 'next' }}
@@ -132,6 +136,11 @@ jobs:
           fi
           echo "Upstream HEAD commit: $(git rev-parse --short HEAD)"
           echo "Resolved Git revision: $(./scripts/getver.sh)"
+
+      - name: Apply overlay-preservation patch
+        run: |
+          git apply --verbose /tmp/zwrt-overlay-keep-core-V4.patch
+          chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
 
       - name: Restore ccache & dl cache
         uses: actions/cache@v4
