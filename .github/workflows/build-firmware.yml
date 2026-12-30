@@ -119,6 +119,13 @@ jobs:
             python3-ply python3-pyelftools python3-setuptools re2c rsync scons \
             squashfs-tools swig texinfo unzip wget xmlto xxd xz-utils zlib1g-dev zstd
 
+      - name: Checkout fork patches
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            patches
+          sparse-checkout-cone-mode: false
+
       - name: Stage overlay-preservation patch
         run: |
           cp patches/zwrt-overlay-keep-core-V4.patch /tmp/zwrt-overlay-keep-core-V4.patch
