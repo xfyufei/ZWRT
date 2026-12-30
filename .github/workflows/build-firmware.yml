@@ -1,11 +1,12 @@
-# V10 diff from V9:
-#   - Enable strongswan-mod-stroke in the plugins variant. The 6.0.7 strongswan
-#     recipe installs strongswan-ipsec's /etc/ipsec.conf (and /usr/sbin/ipsec)
-#     from the "starter" component, which is only built with --enable-stroke;
-#     without it the strongswan-ipsec package fails to build.
-#   - Use actions/cache/restore + actions/cache/save so ccache/dl are saved even
-#     when the compile step fails (previously the post-job save was skipped on
-#     failure, losing ~90 minutes of build work).
+# V11 diff from V10:
+#   - Ship core patch V6: overlay preservation now works on fs_state=2
+#     (126.132 regression). stage2 checks /overlay/upper/etc/apk/world (and
+#     .owrt/upper for shared boards) instead of the flat /overlay/etc path;
+#     .upgrading is written into the overlay upper dir so zz-overlay-keep runs;
+#     check_kmod_compat compares kernel base versions instead of
+#     7.3.10~<hash>-r1 vs `uname -r` (7.3.10).
+#   - Drop CONFIG_PACKAGE_ucode-mod-lua=y: ZWRT's ucode recipe does not provide
+#     that module (it is not defined in package/utils/ucode/Makefile).
 name: Build ZWRT Firmware
 
 on:
@@ -136,7 +137,7 @@ jobs:
 
       - name: Stage overlay-preservation patch
         run: |
-          cp patches/zwrt-overlay-keep-core-V5.patch /tmp/zwrt-overlay-keep-core-V5.patch
+          cp patches/zwrt-overlay-keep-core-V6.patch /tmp/zwrt-overlay-keep-core-V6.patch
 
       - name: Clone upstream ZWRT source (full history)
         env:
@@ -154,7 +155,7 @@ jobs:
 
       - name: Apply overlay-preservation patch
         run: |
-          git apply --verbose /tmp/zwrt-overlay-keep-core-V5.patch
+          git apply --verbose /tmp/zwrt-overlay-keep-core-V6.patch
           chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
 
       - name: Plan variant rebuild (pure fingerprint)
@@ -175,7 +176,7 @@ jobs:
           fi
           # Pure variant inputs: upstream commit, overlay patch, target profile and
           # the pure .config (bump PURE_CFG_REV whenever that .config changes).
-          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V5.patch | awk '{print $1}')
+          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V6.patch | awk '{print $1}')
           FP=$(printf 'PURE_CFG_REV=1\nupstream=%s\npatch=%s\nprofile=%s\nconfig=CONFIG_TARGET_zte=y,CONFIG_TARGET_zte_zx279133=y,DEVICE_%s=y,CONFIG_DEVEL=y,CONFIG_CCACHE=y\n' \
             "${{ needs.check.outputs.upstream_sha }}" "$PATCH_SHA" "$PROFILE" "$PROFILE" | sha256sum | awk '{print $1}')
           echo "pure_fp=$FP" >> "$GITHUB_OUTPUT"
@@ -276,7 +277,6 @@ jobs:
           CONFIG_PACKAGE_wget-ssl=y
           CONFIG_PACKAGE_ucode-mod-digest=y
           CONFIG_PACKAGE_ucode-mod-fs=y
-          CONFIG_PACKAGE_ucode-mod-lua=y
           CONFIG_PACKAGE_ucode-mod-math=y
           CONFIG_PACKAGE_luci-app-passwall2=y
           # CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_All is not set
