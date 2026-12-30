@@ -1,5 +1,8 @@
-# V7 diff from V6: export package manifest (packages-<profile>-<variant>.txt)
-# and attach both lists to the GitHub Release with plugin/LuCI notes.
+# V8 diff from V7: plugins variant includes the app set found on 172.26.126.254
+# (bandix, easytier, frpc, passwall2, homeproxy, diskman, filetransfer, argon,
+# arpbind, nlbwmon, ttyd, strongswan/swanctl, zabbix-agentd, ...) via pinned
+# third-party feeds, and uses the V5 overlay patch (resizes rootfs_data when the
+# larger rootfs no longer fits next to the preserved overlay).
 name: Build ZWRT Firmware
 
 on:
@@ -130,7 +133,7 @@ jobs:
 
       - name: Stage overlay-preservation patch
         run: |
-          cp patches/zwrt-overlay-keep-core-V4.patch /tmp/zwrt-overlay-keep-core-V4.patch
+          cp patches/zwrt-overlay-keep-core-V5.patch /tmp/zwrt-overlay-keep-core-V5.patch
 
       - name: Clone upstream ZWRT source (full history)
         env:
@@ -148,8 +151,19 @@ jobs:
 
       - name: Apply overlay-preservation patch
         run: |
-          git apply --verbose /tmp/zwrt-overlay-keep-core-V4.patch
+          git apply --verbose /tmp/zwrt-overlay-keep-core-V5.patch
           chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
+
+      - name: Add third-party feeds & packages (pinned)
+        run: |
+          cat >> feeds.conf.default <<'EOF'
+          src-git easytier https://github.com/EasyTier/luci-app-easytier.git^bbe6b84f7270813c49ab9a8d0a6d69cfd86a8f74
+          src-git bandix https://github.com/timsaya/openwrt-bandix.git^03fb19ca9794b664523977b0121573a813666913
+          src-git luci_bandix https://github.com/timsaya/luci-app-bandix.git^108369b8da05f01296a3ed0210a2ab60809712e5
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git^72a10c32bd1526ac7e9afd4ef5b2e1926c0c9732
+          EOF
+          git clone --depth 1 https://github.com/nuo12138/luci-app-filetransfer.git package/luci-app-filetransfer
+          rm -rf package/luci-app-filetransfer/.git
 
       - name: Restore ccache & dl cache
         uses: actions/cache@v5
@@ -199,12 +213,91 @@ jobs:
           CONFIG_PACKAGE_fwupdate=y
           CONFIG_PACKAGE_luci-app-lxc=y
           CONFIG_PACKAGE_luci-theme-aerowrt=y
+          # ---- App set from 172.26.126.254 ----
+          CONFIG_PACKAGE_bandix=y
+          CONFIG_PACKAGE_luci-app-bandix=y
+          CONFIG_PACKAGE_easytier=y
+          CONFIG_PACKAGE_luci-app-easytier=y
+          CONFIG_PACKAGE_frpc=y
+          CONFIG_PACKAGE_luci-app-frpc=y
+          CONFIG_PACKAGE_geoview=y
+          CONFIG_PACKAGE_v2ray-geoip=y
+          CONFIG_PACKAGE_v2ray-geosite=y
+          CONFIG_PACKAGE_tcping=y
+          CONFIG_PACKAGE_lyaml=y
+          CONFIG_PACKAGE_unzip=y
+          CONFIG_PACKAGE_wget-ssl=y
+          CONFIG_PACKAGE_ucode-mod-digest=y
+          CONFIG_PACKAGE_ucode-mod-lua=y
+          CONFIG_PACKAGE_luci-app-passwall2=y
+          # CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_All is not set
+          CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_Xray=y
+          # CONFIG_PACKAGE_luci-app-passwall2_Iptables_Transparent_Proxy is not set
+          CONFIG_PACKAGE_luci-app-passwall2_Nftables_Transparent_Proxy=y
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Haproxy is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Shadowsocks_Rust_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Shadowsocks_Rust_Server is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_ShadowsocksR_Libev_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_ShadowsocksR_Libev_Server is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Simple_Obfs is not set
+          # CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_V2ray_Plugin is not set
+          CONFIG_PACKAGE_xray-core=y
+          CONFIG_PACKAGE_sing-box-tiny=y
+          # CONFIG_PACKAGE_sing-box is not set
+          CONFIG_PACKAGE_luci-app-homeproxy=y
+          CONFIG_PACKAGE_luci-app-diskman=y
+          CONFIG_PACKAGE_luci-app-filetransfer=y
+          CONFIG_PACKAGE_luci-app-arpbind=y
+          CONFIG_PACKAGE_nlbwmon=y
+          CONFIG_PACKAGE_luci-app-nlbwmon=y
+          CONFIG_PACKAGE_ttyd=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_zabbix-agentd=y
+          CONFIG_PACKAGE_strongswan=y
+          CONFIG_PACKAGE_strongswan-charon=y
+          CONFIG_PACKAGE_strongswan-charon-cmd=y
+          CONFIG_PACKAGE_strongswan-ipsec=y
+          CONFIG_PACKAGE_strongswan-swanctl=y
+          CONFIG_PACKAGE_strongswan-mod-aes=y
+          CONFIG_PACKAGE_strongswan-mod-attr=y
+          CONFIG_PACKAGE_strongswan-mod-connmark=y
+          CONFIG_PACKAGE_strongswan-mod-constraints=y
+          CONFIG_PACKAGE_strongswan-mod-des=y
+          CONFIG_PACKAGE_strongswan-mod-dnskey=y
+          CONFIG_PACKAGE_strongswan-mod-fips-prf=y
+          CONFIG_PACKAGE_strongswan-mod-gmp=y
+          CONFIG_PACKAGE_strongswan-mod-hmac=y
+          CONFIG_PACKAGE_strongswan-mod-kdf=y
+          CONFIG_PACKAGE_strongswan-mod-kernel-libipsec=y
+          CONFIG_PACKAGE_strongswan-mod-kernel-netlink=y
+          CONFIG_PACKAGE_strongswan-mod-md5=y
+          CONFIG_PACKAGE_strongswan-mod-mgf1=y
+          CONFIG_PACKAGE_strongswan-mod-openssl=y
+          CONFIG_PACKAGE_strongswan-mod-pem=y
+          CONFIG_PACKAGE_strongswan-mod-pgp=y
+          CONFIG_PACKAGE_strongswan-mod-pkcs1=y
+          CONFIG_PACKAGE_strongswan-mod-pubkey=y
+          CONFIG_PACKAGE_strongswan-mod-random=y
+          CONFIG_PACKAGE_strongswan-mod-rc2=y
+          CONFIG_PACKAGE_strongswan-mod-resolve=y
+          CONFIG_PACKAGE_strongswan-mod-revocation=y
+          CONFIG_PACKAGE_strongswan-mod-sha1=y
+          CONFIG_PACKAGE_strongswan-mod-sha2=y
+          CONFIG_PACKAGE_strongswan-mod-socket-default=y
+          CONFIG_PACKAGE_strongswan-mod-sshkey=y
+          CONFIG_PACKAGE_strongswan-mod-vici=y
+          CONFIG_PACKAGE_strongswan-mod-x509=y
+          CONFIG_PACKAGE_strongswan-mod-xauth-generic=y
+          CONFIG_PACKAGE_strongswan-mod-xcbc=y
+          CONFIG_PACKAGE_luci-app-strongswan-swanctl=y
+          CONFIG_PACKAGE_swanmon=y
           EOF
           fi
 
           make defconfig
           echo "=== Target, BPF, ccache & Optional Package Config (${WITH_PLUGINS}) ==="
-          grep -E '^(CONFIG_TARGET_zte|CONFIG_CCACHE|CONFIG_BPF_TOOLCHAIN|CONFIG_USE_LLVM|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(kmod-zte|zte-|luci-app-zte-iptv|zte-iptv-|luci-app-prism|luci-app-flowproxy|dae|mcfast|luci-app-fwupdate|fwupdate|luci-app-lxc|luci-theme-aerowrt))' .config || true
+          grep -E '^(CONFIG_TARGET_zte|CONFIG_CCACHE|CONFIG_BPF_TOOLCHAIN|CONFIG_USE_LLVM|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(kmod-zte|zte-|luci-app-zte-iptv|zte-iptv-|luci-app-prism|luci-app-flowproxy|dae|mcfast|luci-app-fwupdate|fwupdate|luci-app-lxc|luci-theme-aerowrt|luci-theme-argon|bandix|luci-app-bandix|easytier|luci-app-easytier|frpc|luci-app-frpc|strongswan|luci-app-strongswan-swanctl|swanmon|luci-app-passwall2|xray-core|sing-box|luci-app-homeproxy|luci-app-diskman|luci-app-filetransfer|luci-app-arpbind|nlbwmon|luci-app-nlbwmon|ttyd|luci-app-ttyd|zabbix-agentd|geoview|v2ray-geo|tcping|lyaml|unzip|wget-ssl))' .config || true
 
       - name: Download package sources
         run: |
@@ -286,7 +379,7 @@ jobs:
           test -f "$PURE_LIST" || { echo "ERROR: missing $PURE_LIST" >&2; ls -lh release_files >&2; exit 1; }
           pkg_names() { awk '{print $1}' "$1" | sort -u; }
           PLUGIN_NAMES=$(comm -23 <(pkg_names "$PLUG_LIST") <(pkg_names "$PURE_LIST") \
-            | grep -E '^(dae|fwupdate|mcfast|zte-iptv-|luci-app-|luci-theme-)' \
+            | grep -E '^(bandix|dae|easytier|frpc|fwupdate|mcfast|nlbwmon|strongswan|swanmon|ttyd|xray-core|sing-box|zabbix-agentd|geoview|v2ray-geo|tcping|lyaml|unzip|wget-ssl|zte-iptv-|luci-app-|luci-theme-)' \
             | paste -sd ',' - | sed 's/,/、/g')
           LUCI_NAMES=$(pkg_names "$PLUG_LIST" | grep -E '^luci-(app|theme)-' | paste -sd ',' - | sed 's/,/、/g')
           PLUG_COUNT=$(wc -l < "$PLUG_LIST")
