@@ -549,9 +549,18 @@ index 5ce0b35..bf3dd3f 100644
  	platform_pre_upgrade "$IMAGE"
  fi
 diff --git a/target/linux/zte/base-files/lib/upgrade/platform.sh b/target/linux/zte/base-files/lib/upgrade/platform.sh
-index 939a1f8..7912aa7 100644
+index 939a1f8..65bf41f 100644
 --- a/target/linux/zte/base-files/lib/upgrade/platform.sh
 +++ b/target/linux/zte/base-files/lib/upgrade/platform.sh
+@@ -33,7 +33,7 @@
+ #         (`rootfs_size>0`, e.g. `initramfs-factory.bin` or Slot A rollback)
+ #         flashed to `kernel1` with automatic `ubi0:rootfs` cleanup.
+ 
+-RAMFS_COPY_BIN='zte-fwslot nandwrite nanddump flash_erase sha256sum head ubiattach ubidetach ubiformat ubimkvol ubirmvol ubirsvol ubiupdatevol ubiblock'
++RAMFS_COPY_BIN='zte-fwslot nandwrite nanddump flash_erase sha256sum head ln du ubiattach ubidetach ubiformat ubimkvol ubirmvol ubirsvol ubiupdatevol ubiblock'
+ 
+ zte_board_name() {
+ 	local name
 @@ -532,7 +532,7 @@ zte_find_ubi_vol() {
  
  zte_ubi_reset_overlay() {
