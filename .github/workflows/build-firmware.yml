@@ -1,11 +1,10 @@
-# V12 diff from V11:
-#   - Upstream fxfall/ZWRT removed branch "next"; only "master" remains.
-#     Default branch is now "master" and the check step resolves the requested
-#     branch, falling back to "master" when it no longer exists upstream
-#     (instead of cloning a missing ref and failing with exit 128).
-#   - The resolved branch is propagated to the build/publish jobs through
-#     needs.check.outputs.branch so artifact names, release tags and notes
-#     always describe the branch that was actually built.
+# V13 diff from V12:
+#   - Ship core patch V7: overlay preservation is no longer conditioned on a
+#     modified /etc/apk/world. Any 25.12+ apk overlay (fs_state layout,
+#     .owrt shared layout or legacy flat apk world) is kept on a
+#     configuration-preserving upgrade, so ALL user-installed packages and
+#     files outside /etc/config survive too (not just /etc/config). Older
+#     opkg overlays are still reset.
 name: Build ZWRT Firmware
 
 on:
@@ -154,7 +153,7 @@ jobs:
 
       - name: Stage overlay-preservation patch
         run: |
-          cp patches/zwrt-overlay-keep-core-V6.patch /tmp/zwrt-overlay-keep-core-V6.patch
+          cp patches/zwrt-overlay-keep-core-V7.patch /tmp/zwrt-overlay-keep-core-V7.patch
 
       - name: Clone upstream ZWRT source (full history)
         env:
@@ -172,7 +171,7 @@ jobs:
 
       - name: Apply overlay-preservation patch
         run: |
-          git apply --verbose /tmp/zwrt-overlay-keep-core-V6.patch
+          git apply --verbose /tmp/zwrt-overlay-keep-core-V7.patch
           chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
 
       - name: Plan variant rebuild (pure fingerprint)
@@ -193,7 +192,7 @@ jobs:
           fi
           # Pure variant inputs: upstream commit, overlay patch, target profile and
           # the pure .config (bump PURE_CFG_REV whenever that .config changes).
-          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V6.patch | awk '{print $1}')
+          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V7.patch | awk '{print $1}')
           FP=$(printf 'PURE_CFG_REV=1\nupstream=%s\npatch=%s\nprofile=%s\nconfig=CONFIG_TARGET_zte=y,CONFIG_TARGET_zte_zx279133=y,DEVICE_%s=y,CONFIG_DEVEL=y,CONFIG_CCACHE=y\n' \
             "${{ needs.check.outputs.upstream_sha }}" "$PATCH_SHA" "$PROFILE" "$PROFILE" | sha256sum | awk '{print $1}')
           echo "pure_fp=$FP" >> "$GITHUB_OUTPUT"
