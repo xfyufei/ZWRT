@@ -1,12 +1,11 @@
-# V11 diff from V10:
-#   - Ship core patch V6: overlay preservation now works on fs_state=2
-#     (126.132 regression). stage2 checks /overlay/upper/etc/apk/world (and
-#     .owrt/upper for shared boards) instead of the flat /overlay/etc path;
-#     .upgrading is written into the overlay upper dir so zz-overlay-keep runs;
-#     check_kmod_compat compares kernel base versions instead of
-#     7.3.10~<hash>-r1 vs `uname -r` (7.3.10).
-#   - Drop CONFIG_PACKAGE_ucode-mod-lua=y: ZWRT's ucode recipe does not provide
-#     that module (it is not defined in package/utils/ucode/Makefile).
+# V12 diff from V11:
+#   - Upstream fxfall/ZWRT removed branch "next"; only "master" remains.
+#     Default branch is now "master" and the check step resolves the requested
+#     branch, falling back to "master" when it no longer exists upstream
+#     (instead of cloning a missing ref and failing with exit 128).
+#   - The resolved branch is propagated to the build/publish jobs through
+#     needs.check.outputs.branch so artifact names, release tags and notes
+#     always describe the branch that was actually built.
 name: Build ZWRT Firmware
 
 on:
@@ -23,11 +22,11 @@ on:
       branch:
         description: 'Upstream branch to build from (fxfall/ZWRT)'
         required: true
-        default: 'next'
+        default: 'master'
         type: choice
         options:
-          - next
           - master
+          - next
       publish_release:
         description: 'Publish built firmware files to GitHub Releases'
         required: false
@@ -38,7 +37,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: zwrt-firmware-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}
+  group: zwrt-firmware-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'master' }}
   cancel-in-progress: false
 
 jobs:
@@ -49,21 +48,39 @@ jobs:
       should_build: ${{ steps.check.outputs.should_build }}
       upstream_sha: ${{ steps.check.outputs.upstream_sha }}
       build_date: ${{ steps.check.outputs.build_date }}
+      branch: ${{ steps.check.outputs.branch }}
     steps:
       - name: Compare upstream HEAD with latest release
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ inputs.branch || 'next' }}
+          BRANCH: ${{ inputs.branch || 'master' }}
         run: |
-          UPSTREAM_SHA=$(git ls-remote https://github.com/fxfall/ZWRT.git "refs/heads/${BRANCH}" | awk '{print $1}')
+          # Upstream history was flattened: "next" no longer exists. Resolve the
+          # requested branch, falling back to "master" if it is gone.
+          RESOLVED_BRANCH="${BRANCH:-master}"
+          if ! git ls-remote --exit-code https://github.com/fxfall/ZWRT.git "refs/heads/${RESOLVED_BRANCH}" >/dev/null 2>&1; then
+            echo "::warning::Upstream branch '${RESOLVED_BRANCH}' not found in fxfall/ZWRT; falling back to 'master'"
+            RESOLVED_BRANCH="master"
+          fi
+          if ! git ls-remote --exit-code https://github.com/fxfall/ZWRT.git "refs/heads/${RESOLVED_BRANCH}" >/dev/null 2>&1; then
+            echo "::error::Upstream branch '${RESOLVED_BRANCH}' not found in fxfall/ZWRT"
+            exit 1
+          fi
+          UPSTREAM_SHA=$(git ls-remote https://github.com/fxfall/ZWRT.git "refs/heads/${RESOLVED_BRANCH}" | awk '{print $1}')
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "::error::Could not resolve HEAD of upstream branch '${RESOLVED_BRANCH}'"
+            exit 1
+          fi
+          echo "branch=${RESOLVED_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream branch: ${RESOLVED_BRANCH}"
           SHORT_SHA="${UPSTREAM_SHA:0:7}"
           BUILD_DATE=$(TZ='Asia/Shanghai' date +%Y-%m-%d)
           LATEST_TAG=$(gh release list -R "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName // ""')
 
           echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
-          echo "Upstream HEAD (${BRANCH}): ${UPSTREAM_SHA}"
+          echo "Upstream HEAD (${RESOLVED_BRANCH}): ${UPSTREAM_SHA}"
           echo "Latest release tag: ${LATEST_TAG}"
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -141,7 +158,7 @@ jobs:
 
       - name: Clone upstream ZWRT source (full history)
         env:
-          BRANCH: ${{ inputs.branch || 'next' }}
+          BRANCH: ${{ needs.check.outputs.branch }}
           UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
         run: |
           rm -rf ./* ./.[!.]* 2>/dev/null || true
@@ -438,7 +455,7 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v6
         with:
-          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ inputs.branch || 'next' }}-${{ matrix.id }}-${{ steps.plan.outputs.gitver }}
+          name: zwrt-${{ inputs.device_profile || 'zte_f7005mv3' }}-${{ needs.check.outputs.branch }}-${{ matrix.id }}-${{ steps.plan.outputs.gitver }}
           path: release_files/**
           retention-days: 30
 
@@ -458,7 +475,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROFILE: ${{ inputs.device_profile || 'zte_f7005mv3' }}
-          BRANCH: ${{ inputs.branch || 'next' }}
+          BRANCH: ${{ needs.check.outputs.branch }}
           COMMIT: ${{ needs.build.outputs.commit }}
           GITVER: ${{ needs.build.outputs.gitver }}
         run: |
