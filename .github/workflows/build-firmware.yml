@@ -1,10 +1,14 @@
-# V13 diff from V12:
-#   - Ship core patch V7: overlay preservation is no longer conditioned on a
-#     modified /etc/apk/world. Any 25.12+ apk overlay (fs_state layout,
-#     .owrt shared layout or legacy flat apk world) is kept on a
-#     configuration-preserving upgrade, so ALL user-installed packages and
-#     files outside /etc/config survive too (not just /etc/config). Older
-#     opkg overlays are still reset.
+# V14 diff from V13:
+#   - Ship core patch V8: fixes the two defects found on 192.168.1.1 after
+#     upgrading to run10 with V7:
+#       * nand.sh no longer reads the non-existent UBI sysfs file
+#         /sys/class/ubi/<dev>/leb_size (it made every keep-settings upgrade
+#         abort in resize preparation); uses the volume usable_eb_size with
+#         eraseblock_size fallback.
+#       * the overlay .fs_state READY marker (symlink "2") is healed on every
+#         path that leaves a mounted rootfs_data volume behind, so fstools no
+#         longer wipes the preserved overlay (packages/DB) on the next boot;
+#         failed upgrades also leave /overlay/zwrt-upgrade-failed.log.
 name: Build ZWRT Firmware
 
 on:
@@ -153,7 +157,7 @@ jobs:
 
       - name: Stage overlay-preservation patch
         run: |
-          cp patches/zwrt-overlay-keep-core-V7.patch /tmp/zwrt-overlay-keep-core-V7.patch
+          cp patches/zwrt-overlay-keep-core-V8.patch /tmp/zwrt-overlay-keep-core-V8.patch
 
       - name: Clone upstream ZWRT source (full history)
         env:
@@ -171,7 +175,7 @@ jobs:
 
       - name: Apply overlay-preservation patch
         run: |
-          git apply --verbose /tmp/zwrt-overlay-keep-core-V7.patch
+          git apply --verbose /tmp/zwrt-overlay-keep-core-V8.patch
           chmod +x package/base-files/files/etc/init.d/zz-overlay-keep
 
       - name: Plan variant rebuild (pure fingerprint)
@@ -192,7 +196,7 @@ jobs:
           fi
           # Pure variant inputs: upstream commit, overlay patch, target profile and
           # the pure .config (bump PURE_CFG_REV whenever that .config changes).
-          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V7.patch | awk '{print $1}')
+          PATCH_SHA=$(sha256sum /tmp/zwrt-overlay-keep-core-V8.patch | awk '{print $1}')
           FP=$(printf 'PURE_CFG_REV=1\nupstream=%s\npatch=%s\nprofile=%s\nconfig=CONFIG_TARGET_zte=y,CONFIG_TARGET_zte_zx279133=y,DEVICE_%s=y,CONFIG_DEVEL=y,CONFIG_CCACHE=y\n' \
             "${{ needs.check.outputs.upstream_sha }}" "$PATCH_SHA" "$PROFILE" "$PROFILE" | sha256sum | awk '{print $1}')
           echo "pure_fp=$FP" >> "$GITHUB_OUTPUT"
